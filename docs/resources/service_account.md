@@ -26,12 +26,6 @@ resource "omni_service_account" "ci" {
   ttl  = "2160h" # 90 days
 }
 
-# Leaving the role unset inherits the role of the identity Terraform authenticates as. The role
-# Omni settled on is read back into state.
-resource "omni_service_account" "automation" {
-  name = "automation"
-}
-
 # The key is what OMNI_SERVICE_ACCOUNT_KEY expects. Omni never returns it again, so it lives only in
 # Terraform state: keep the state secret, and rotate in place by renewing -- change `ttl`, or change
 # `renew_trigger` as the schedule below does -- rather than by replacing the resource.
@@ -90,11 +84,11 @@ resource "omni_cluster" "example" {
 ### Required
 
 - `name` (String) The service account name, e.g. `automation`. The `infra-provider:` prefix is rejected: an infra provider is an `InfraProvider` resource plus its service account, created and destroyed together, so it cannot be managed as a bare service account. Immutable.
+- `role` (String) The role of the service account. One of: `None`, `Reader`, `Auditor`, `Operator`, `Admin`. `InfraProvider` is not accepted here; see `name`. Immutable.
 
 ### Optional
 
 - `renew_trigger` (String) An arbitrary value that renews the key whenever it changes. Use it to rotate on a schedule or on demand without replacing the service account, e.g. by feeding it a `time_rotating` resource's `rfc3339`. Do not use `timestamp()`, which changes on every plan and would renew on every apply.
-- `role` (String) The role of the service account. One of: `None`, `Reader`, `Auditor`, `Operator`, `Admin`. Leave it unset to inherit the role of the identity Terraform itself authenticates as, in which case the inherited role is read back into state. `InfraProvider` is not accepted here; see `name`. Immutable.
 - `ttl` (String) Lifetime of the generated key, as a Go duration (e.g. `720h`). Omni caps it at one year (`8760h`), which is also the default. Changing it renews the account with a fresh key of the new lifetime rather than replacing the account.
 
 ### Read-Only

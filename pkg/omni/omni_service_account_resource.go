@@ -107,18 +107,14 @@ func (r *serviceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 				},
 			},
 			"role": schema.StringAttribute{
-				Optional: true,
-				Computed: true,
+				Required: true,
 				Description: "The role of the service account. One of: `None`, `Reader`, `Auditor`, `Operator`, `Admin`. " +
-					"Leave it unset to inherit the role of the identity Terraform itself authenticates as, in which case " +
-					"the inherited role is read back into state. `InfraProvider` is not accepted here; see `name`. " +
-					"Immutable.",
+					"`InfraProvider` is not accepted here; see `name`. Immutable.",
 				Validators: []validator.String{
 					stringvalidator.OneOf(serviceAccountRoleNames...),
 				},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
-					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"ttl": schema.StringAttribute{
@@ -233,11 +229,7 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 		return
 	}
 
-	// An unset role means "inherit the role of whoever Terraform is authenticating as", which is
-	// exactly what use_user_role does; Omni ignores the role field in that case.
-	useUserRole := plan.Role.IsNull() || plan.Role.IsUnknown()
-
-	publicKeyID, encodedKey, err := createServiceAccountKey(ctx, r.data.client, name, ttl, plan.Role.ValueString(), useUserRole)
+	publicKeyID, encodedKey, err := createServiceAccountKey(ctx, r.data.client, name, ttl, plan.Role.ValueString())
 	if err != nil {
 		errToDiag(&resp.Diagnostics, "Failed to create Omni service account", err)
 
@@ -248,10 +240,9 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 	plan.PublicKeyID = types.StringValue(publicKeyID)
 	plan.Key = types.StringValue(encodedKey)
 
-	// The role is Computed as well as Optional, so an inherited role has to be resolved to the
-	// concrete value the server settled on, and the expiration is only known once the key is
-	// registered. Both come from the service account listing, which Omni builds from a
-	// controller-produced status, so it lags the call that created the key.
+	// The expiration is only known once the key is registered. It comes from the service account
+	// listing, which Omni builds from a controller-produced status, so it lags the call that created
+	// the key.
 	account, err := lookupServiceAccountKeyWithRetry(ctx, r.data.client, name, publicKeyID)
 	if err != nil {
 		errToDiag(&resp.Diagnostics, "Failed to read back the created Omni service account", err)

@@ -40,7 +40,7 @@ const serviceAccountReadBackInterval = time.Second
 // createServiceAccountKey generates a PGP key pair for a service account, registers the public half
 // with Omni and returns the registered key ID along with the encoded private half.
 func createServiceAccountKey(
-	ctx context.Context, client *omniclient.Client, name string, ttl time.Duration, accountRole string, useUserRole bool,
+	ctx context.Context, client *omniclient.Client, name string, ttl time.Duration, accountRole string,
 ) (publicKeyID, encodedKey string, err error) {
 	key, err := generateServiceAccountKey(name, ttl)
 	if err != nil {
@@ -52,7 +52,8 @@ func createServiceAccountKey(
 		return "", "", fmt.Errorf("failed to armor the service account public key: %w", err)
 	}
 
-	if publicKeyID, err = client.Management().CreateServiceAccount(ctx, name, armoredPublicKey, accountRole, useUserRole); err != nil {
+	// The role is always given. Omni versions before 1.15 use it only when use-user-role is off.
+	if publicKeyID, err = client.Management().CreateServiceAccount(ctx, name, armoredPublicKey, accountRole, false); err != nil {
 		return "", "", err
 	}
 

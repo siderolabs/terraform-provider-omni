@@ -5,12 +5,6 @@ resource "omni_service_account" "ci" {
   ttl  = "2160h" # 90 days
 }
 
-# Leaving the role unset inherits the role of the identity Terraform authenticates as. The role
-# Omni settled on is read back into state.
-resource "omni_service_account" "automation" {
-  name = "automation"
-}
-
 # The key is what OMNI_SERVICE_ACCOUNT_KEY expects. Omni never returns it again, so it lives only in
 # Terraform state: keep the state secret, and rotate in place by renewing -- change `ttl`, or change
 # `renew_trigger` as the schedule below does -- rather than by replacing the resource.

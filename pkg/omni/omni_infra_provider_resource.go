@@ -204,7 +204,7 @@ func (r *infraProviderResource) Create(ctx context.Context, req resource.CreateR
 		return
 	}
 
-	publicKeyID, encodedKey, err := createServiceAccountKey(ctx, r.data.client, r.serviceAccountName(name), ttl, string(role.InfraProvider), false)
+	publicKeyID, encodedKey, err := createServiceAccountKey(ctx, r.data.client, r.serviceAccountName(name), ttl, string(role.InfraProvider))
 	if err != nil {
 		if teardownErr := rollbackProvider(ctx, r.data.state, provider); teardownErr != nil {
 			err = errors.Join(err, fmt.Errorf("failed to roll back the infra provider: %w", teardownErr))

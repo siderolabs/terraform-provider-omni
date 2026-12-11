@@ -52,28 +52,6 @@ func TestAccOmniServiceAccountResource(t *testing.T) {
 	})
 }
 
-// TestAccOmniServiceAccountResourceInheritedRole covers the unset-role path, where the account
-// inherits the role of the identity Terraform authenticates as and that role is read back.
-func TestAccOmniServiceAccountResourceInheritedRole(t *testing.T) {
-	name := acctest.RandomWithPrefix("tf-acc-sa-inherit")
-
-	resource.ParallelTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: omni.TestAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckServiceAccountDestroy,
-		Steps: []resource.TestStep{
-			{
-				Config: testAccServiceAccountConfig(name, ""),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					// The acceptance suite authenticates as an Admin service account, so that is what
-					// an unset role resolves to.
-					resource.TestCheckResourceAttr("omni_service_account.test", "role", "Admin"),
-					testAccCheckServiceAccountRole(name, "Admin"),
-				),
-			},
-		},
-	})
-}
-
 // TestAccOmniServiceAccountResourceRoleForcesReplacement asserts that a role change replaces the
 // account: Omni has no API to change one in place.
 func TestAccOmniServiceAccountResourceRoleForcesReplacement(t *testing.T) {
@@ -219,7 +197,7 @@ func TestAccOmniServiceAccountResourceRejectsInfraProvider(t *testing.T) {
 		ProtoV6ProviderFactories: omni.TestAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{ // by name prefix
-				Config:      testAccServiceAccountConfig("infra-provider:tf-acc-sa-infra", ""),
+				Config:      testAccServiceAccountConfig("infra-provider:tf-acc-sa-infra", `  role = "Reader"`),
 				ExpectError: regexp.MustCompile(`omnictl\s+infraprovider\s+create`),
 			},
 			{ // by role
@@ -227,7 +205,7 @@ func TestAccOmniServiceAccountResourceRejectsInfraProvider(t *testing.T) {
 				ExpectError: regexp.MustCompile(`omnictl\s+infraprovider\s+create`),
 			},
 			{ // on import, so an infra provider cannot enter state by the back door either
-				Config:        testAccServiceAccountConfig("tf-acc-sa-infra-import", ""),
+				Config:        testAccServiceAccountConfig("tf-acc-sa-infra-import", `  role = "Reader"`),
 				ResourceName:  "omni_service_account.test",
 				ImportState:   true,
 				ImportStateId: "infra-provider:tf-acc-sa-infra",
@@ -244,11 +222,11 @@ func TestAccOmniServiceAccountResourceInvalidTTL(t *testing.T) {
 		ProtoV6ProviderFactories: omni.TestAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config:      testAccServiceAccountConfig("tf-acc-sa-ttl", "  ttl = \"9000h\"\n"),
+				Config:      testAccServiceAccountConfig("tf-acc-sa-ttl", "  role = \"Reader\"\n  ttl  = \"9000h\"\n"),
 				ExpectError: regexp.MustCompile(`must\s+not\s+exceed`),
 			},
 			{
-				Config:      testAccServiceAccountConfig("tf-acc-sa-ttl", "  ttl = \"forever\"\n"),
+				Config:      testAccServiceAccountConfig("tf-acc-sa-ttl", "  role = \"Reader\"\n  ttl  = \"forever\"\n"),
 				ExpectError: regexp.MustCompile(`is\s+not\s+a\s+valid\s+duration`),
 			},
 		},
