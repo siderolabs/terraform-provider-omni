@@ -40,6 +40,7 @@ resource "omni_cluster" "example" {
 
 - `backup_interval` (String) Interval between automatic etcd backups, as a Go duration string (e.g. `1h`). When unset or zero, etcd backups are disabled for this cluster.
 - `features` (Attributes) Cluster-wide feature flags. (see [below for nested schema](#nestedatt--features))
+- `locked` (Boolean) Lock the cluster, so that Omni applies no config updates, upgrades and downgrades to its machines. Config patch and manifest changes are accepted and applied after the unlock. A cluster cannot be created or destroyed while locked.
 
 <a id="nestedatt--features"></a>
 ### Nested Schema for `features`

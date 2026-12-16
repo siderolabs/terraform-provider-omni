@@ -6,6 +6,7 @@ package omni
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ type clusterResourceModel struct {
 	KubernetesVersion types.String          `tfsdk:"kubernetes_version"`
 	TalosVersion      types.String          `tfsdk:"talos_version"`
 	BackupInterval    types.String          `tfsdk:"backup_interval"`
+	Locked            types.Bool            `tfsdk:"locked"`
 }
 
 // clusterResource implements the omni_cluster resource.
@@ -86,6 +88,14 @@ func (r *clusterResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Optional: true,
 				Description: "Interval between automatic etcd backups, as a Go duration string (e.g. `1h`). " +
 					"When unset or zero, etcd backups are disabled for this cluster.",
+			},
+			"locked": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				Description: "Lock the cluster, so that Omni applies no config updates, upgrades and downgrades to its machines. " +
+					"Config patch and manifest changes are accepted and applied after the unlock. " +
+					"A cluster cannot be created or destroyed while locked.",
 			},
 			"features": schema.SingleNestedAttribute{
 				Optional:    true,
@@ -147,6 +157,12 @@ func (r *clusterResource) applyClusterModel(plan clusterResourceModel, cluster *
 	cluster.TypedSpec().Value.TalosVersion = talosVersion
 	cluster.TypedSpec().Value.Features = features
 
+	if plan.Locked.ValueBool() {
+		cluster.Metadata().Annotations().Set(omni.ClusterLocked, "")
+	} else {
+		cluster.Metadata().Annotations().Delete(omni.ClusterLocked)
+	}
+
 	if interval := plan.BackupInterval.ValueString(); interval != "" {
 		duration, err := time.ParseDuration(interval)
 		if err != nil {
@@ -175,6 +191,13 @@ func (r *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if plan.Locked.ValueBool() {
+		errToDiag(&resp.Diagnostics, "Invalid Omni cluster",
+			fmt.Errorf("the cluster %q cannot be created locked, apply it without \"locked = true\" first", plan.Name.ValueString()))
+
 		return
 	}
 
@@ -281,6 +304,9 @@ func (r *clusterResource) clusterToModel(cluster *omni.Cluster, model *clusterRe
 	model.Name = types.StringValue(cluster.Metadata().ID())
 	model.KubernetesVersion = types.StringValue(value.GetKubernetesVersion())
 	model.TalosVersion = types.StringValue(value.GetTalosVersion())
+
+	_, locked := cluster.Metadata().Annotations().Get(omni.ClusterLocked)
+	model.Locked = types.BoolValue(locked)
 
 	features := value.GetFeatures()
 	anyFeatureEnabled := features != nil &&

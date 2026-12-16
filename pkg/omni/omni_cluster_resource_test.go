@@ -7,6 +7,7 @@ package omni_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
@@ -59,6 +60,103 @@ func TestAccOmniClusterResource(t *testing.T) {
 			},
 		},
 	})
+}
+
+func TestAccOmniClusterResourceLocked(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { waitForVersionsReady(t, talosVersion, kubernetesVersion) },
+		ProtoV6ProviderFactories: omni.TestAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckClusterDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccClusterConfigLocked(name, "", true),
+				ExpectError: regexp.MustCompile(`cannot be created\s+locked`),
+			},
+			{
+				Config: testAccClusterConfigLocked(name, "", false),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("omni_cluster.test", "locked", "false"),
+					testAccCheckClusterLocked(name, false),
+				),
+			},
+			{
+				Config: testAccClusterConfigLocked(name, "", true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("omni_cluster.test", "locked", "true"),
+					testAccCheckClusterLocked(name, true),
+				),
+			},
+			{ // import by name
+				ResourceName:                         "omni_cluster.test",
+				ImportState:                          true,
+				ImportStateId:                        name,
+				ImportStateVerify:                    true,
+				ImportStateVerifyIdentifierAttribute: "name",
+			},
+			{
+				Config:      testAccClusterConfigLocked(name, "", true),
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(`deletion is not allowed`),
+			},
+			{ // Omni refuses spec changes while the cluster stays locked
+				Config:      testAccClusterConfigLocked(name, "1h", true),
+				ExpectError: regexp.MustCompile(`is\s+locked`),
+			},
+			{ // unlocking and changing the spec in one apply
+				Config: testAccClusterConfigLocked(name, "1h", false),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("omni_cluster.test", "locked", "false"),
+					resource.TestCheckResourceAttr("omni_cluster.test", "backup_interval", "1h"),
+					testAccCheckClusterLocked(name, false),
+				),
+			},
+		},
+	})
+}
+
+func testAccClusterConfigLocked(name, backupInterval string, locked bool) string {
+	backupIntervalLine := ""
+	if backupInterval != "" {
+		backupIntervalLine = fmt.Sprintf("backup_interval = %q", backupInterval)
+	}
+
+	return fmt.Sprintf(`
+provider "omni" {
+  insecure_skip_tls_verify = true
+}
+
+resource "omni_cluster" "test" {
+  name               = %q
+  kubernetes_version = %q
+  talos_version      = %q
+  locked             = %t
+  %s
+}
+`, name, kubernetesVersion, talosVersion, locked, backupIntervalLine)
+}
+
+// testAccCheckClusterLocked asserts, via the live Omni API, that the cluster is locked or unlocked.
+func testAccCheckClusterLocked(name string, locked bool) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		client, err := newTestClient()
+		if err != nil {
+			return err
+		}
+		defer client.Close() //nolint:errcheck
+
+		cluster, err := safe.ReaderGetByID[*omnires.Cluster](context.Background(), client.Omni().State(), name)
+		if err != nil {
+			return fmt.Errorf("failed to read cluster %q: %w", name, err)
+		}
+
+		if _, got := cluster.Metadata().Annotations().Get(omnires.ClusterLocked); got != locked {
+			return fmt.Errorf("unexpected lock for %q: got %t, want %t", name, got, locked)
+		}
+
+		return nil
+	}
 }
 
 func testAccClusterConfig(name, talosVersion, kubernetesVersion string, workloadProxy bool) string {
@@ -132,7 +230,7 @@ func testAccCheckClusterDestroy(s *terraform.State) error {
 	return nil
 }
 
-func waitForVersionsReady(t *testing.T, expectedTalosVersion, expectedKubernetesVersion string) {
+func waitForVersionsReady(t *testing.T, expectedTalosVersion, expectedKubernetesVersion string) { //nolint:unparam
 	t.Helper()
 
 	client, err := newTestClient()
