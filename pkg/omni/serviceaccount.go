@@ -53,7 +53,7 @@ func createServiceAccountKey(
 	}
 
 	// The role is always given. Omni versions before 1.15 use it only when use-user-role is off.
-	if publicKeyID, err = client.Management().CreateServiceAccount(ctx, name, armoredPublicKey, accountRole, false); err != nil {
+	if publicKeyID, err = client.Management().CreateServiceAccount(ctx, name, armoredPublicKey, accountRole); err != nil {
 		return "", "", err
 	}
 

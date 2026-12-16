@@ -21,6 +21,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/siderolabs/omni/client/api/omni/specs"
 	"github.com/siderolabs/omni/client/pkg/omni/resources/omni"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -40,12 +42,13 @@ type clusterFeaturesModel struct {
 
 // clusterResourceModel maps the omni_cluster resource schema.
 type clusterResourceModel struct {
-	Features          *clusterFeaturesModel `tfsdk:"features"`
-	Name              types.String          `tfsdk:"name"`
-	KubernetesVersion types.String          `tfsdk:"kubernetes_version"`
-	TalosVersion      types.String          `tfsdk:"talos_version"`
-	BackupInterval    types.String          `tfsdk:"backup_interval"`
-	Locked            types.Bool            `tfsdk:"locked"`
+	Features            *clusterFeaturesModel `tfsdk:"features"`
+	Name                types.String          `tfsdk:"name"`
+	KubernetesVersion   types.String          `tfsdk:"kubernetes_version"`
+	TalosVersion        types.String          `tfsdk:"talos_version"`
+	TalosConfigContract types.String          `tfsdk:"talos_config_contract"`
+	BackupInterval      types.String          `tfsdk:"backup_interval"`
+	Locked              types.Bool            `tfsdk:"locked"`
 }
 
 // clusterResource implements the omni_cluster resource.
@@ -83,6 +86,11 @@ func (r *clusterResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"talos_version": schema.StringAttribute{
 				Required:    true,
 				Description: "The Talos version to run, in semver format (e.g. `1.13.5`).",
+			},
+			"talos_config_contract": schema.StringAttribute{
+				Optional: true,
+				Description: "The Talos config contract the machine configs are generated with, as a Talos minor (e.g. `v1.14`). " +
+					"When unset, the cluster uses its initial contract. Requires Omni 1.15+.",
 			},
 			"backup_interval": schema.StringAttribute{
 				Optional: true,
@@ -209,8 +217,25 @@ func (r *clusterResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 
+	if !plan.TalosConfigContract.IsNull() {
+		if err := r.createTalosConfigContract(ctx, plan); err != nil {
+			errToDiag(&resp.Diagnostics, "Failed to set the Talos config contract of the Omni cluster", err)
+
+			return
+		}
+	}
+
 	if err := r.data.state.Create(ctx, cluster); err != nil {
 		errToDiag(&resp.Diagnostics, "Failed to create Omni cluster", err)
+
+		// Omni destroys the contract only together with its cluster, so it would be left behind otherwise
+		if !plan.TalosConfigContract.IsNull() {
+			contractMD := omni.NewClusterConfigVersionContract(plan.Name.ValueString()).Metadata()
+
+			if destroyErr := r.data.state.TeardownAndDestroy(ctx, contractMD); destroyErr != nil && !cosistate.IsNotFoundError(destroyErr) {
+				errToDiag(&resp.Diagnostics, "Failed to remove the Talos config contract of the Omni cluster", destroyErr)
+			}
+		}
 
 		return
 	}
@@ -243,14 +268,24 @@ func (r *clusterResource) Read(ctx context.Context, req resource.ReadRequest, re
 
 	r.clusterToModel(cluster, &state)
 
+	contract, err := r.readTalosConfigContract(ctx, state.Name.ValueString())
+	if err != nil {
+		errToDiag(&resp.Diagnostics, "Failed to read the Talos config contract of the Omni cluster", err)
+
+		return
+	}
+
+	state.TalosConfigContract = contract
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
 // Update implements resource.Resource.
 func (r *clusterResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan clusterResourceModel
+	var plan, state clusterResourceModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -262,6 +297,12 @@ func (r *clusterResource) Update(ctx context.Context, req resource.UpdateRequest
 		})
 	if err != nil {
 		errToDiag(&resp.Diagnostics, "Failed to update Omni cluster", err)
+
+		return
+	}
+
+	if err = r.applyTalosConfigContract(ctx, plan.Name.ValueString(), plan.TalosConfigContract, state.TalosConfigContract); err != nil {
+		errToDiag(&resp.Diagnostics, "Failed to set the Talos config contract of the Omni cluster", err)
 
 		return
 	}
@@ -328,4 +369,58 @@ func (r *clusterResource) clusterToModel(cluster *omni.Cluster, model *clusterRe
 	}
 
 	model.BackupInterval = reconcileDuration(model.BackupInterval, interval)
+}
+
+// createTalosConfigContract creates the ClusterConfigVersionContract of a new cluster, so that Omni creates the cluster with this contract.
+func (r *clusterResource) createTalosConfigContract(ctx context.Context, plan clusterResourceModel) error {
+	clusterName := plan.Name.ValueString()
+
+	// the contract would otherwise apply to the existing cluster before the cluster create fails
+	if _, err := r.data.state.Get(ctx, omni.NewCluster(clusterName).Metadata()); err == nil {
+		return fmt.Errorf("cluster %q already exists", clusterName)
+	} else if !cosistate.IsNotFoundError(err) {
+		return err
+	}
+
+	return r.applyTalosConfigContract(ctx, clusterName, plan.TalosConfigContract, types.StringNull())
+}
+
+// applyTalosConfigContract creates, updates or destroys the ClusterConfigVersionContract of the cluster to match the desired contract.
+func (r *clusterResource) applyTalosConfigContract(ctx context.Context, clusterName string, desired, current types.String) error {
+	// leaves Omni before 1.15, which does not know the type, alone when no contract is set
+	if desired.Equal(current) {
+		return nil
+	}
+
+	md := omni.NewClusterConfigVersionContract(clusterName).Metadata()
+
+	if desired.IsNull() {
+		if err := r.data.state.TeardownAndDestroy(ctx, md); err != nil && !cosistate.IsNotFoundError(err) {
+			return err
+		}
+
+		return nil
+	}
+
+	return safe.StateModify(ctx, r.data.state, omni.NewClusterConfigVersionContract(clusterName),
+		func(contract *omni.ClusterConfigVersionContract) error {
+			contract.TypedSpec().Value.Version = desired.ValueString()
+
+			return nil
+		})
+}
+
+// readTalosConfigContract returns the Talos config contract set on the cluster, or null when there is none.
+func (r *clusterResource) readTalosConfigContract(ctx context.Context, clusterName string) (types.String, error) {
+	contract, err := safe.ReaderGetByID[*omni.ClusterConfigVersionContract](ctx, r.data.state, clusterName)
+	if err != nil {
+		// Omni before 1.15 does not know this type and refuses the read
+		if cosistate.IsNotFoundError(err) || status.Code(err) == codes.PermissionDenied {
+			return types.StringNull(), nil
+		}
+
+		return types.StringNull(), err
+	}
+
+	return types.StringValue(contract.TypedSpec().Value.GetVersion()), nil
 }
