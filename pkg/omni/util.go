@@ -16,8 +16,10 @@ import (
 	cosiresource "github.com/cosi-project/runtime/pkg/resource"
 	"github.com/cosi-project/runtime/pkg/safe"
 	cosistate "github.com/cosi-project/runtime/pkg/state"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -232,4 +234,32 @@ func describeOneOf(names []string) string {
 	}
 
 	return "One of: " + strings.Join(quoted, ", ") + "."
+}
+
+// objectAs decodes a nested object attribute into its model. It returns nil when the object is null,
+// and also when it is not known yet: callers that run before every value is known, such as
+// ValidateConfig, skip their checks then, and at apply time a configured object is always known.
+func objectAs[T any](ctx context.Context, object types.Object, diags *diag.Diagnostics) *T {
+	if object.IsNull() || object.IsUnknown() {
+		return nil
+	}
+
+	var model T
+
+	diags.Append(object.As(ctx, &model, basetypes.ObjectAsOptions{})...)
+
+	return &model
+}
+
+// objectFrom encodes a nested object model into an object attribute value of the given attribute
+// types; a nil model is a null object.
+func objectFrom[T any](ctx context.Context, attrTypes map[string]attr.Type, model *T, diags *diag.Diagnostics) types.Object {
+	if model == nil {
+		return types.ObjectNull(attrTypes)
+	}
+
+	object, d := types.ObjectValueFrom(ctx, attrTypes, model)
+	diags.Append(d...)
+
+	return object
 }

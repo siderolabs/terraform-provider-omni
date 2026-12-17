@@ -12,6 +12,8 @@ import (
 	"github.com/cosi-project/runtime/pkg/safe"
 	cosistate "github.com/cosi-project/runtime/pkg/state"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -74,17 +76,60 @@ type machineSetBootstrapSpecModel struct {
 	Snapshot    types.String `tfsdk:"snapshot"`
 }
 
+// Attribute types of the nested objects, matching the schema: TestMachineSetNestedAttrTypes keeps
+// them in step.
+var (
+	machineSetStrategyAttrTypes = map[string]attr.Type{
+		"type":            types.StringType,
+		"max_parallelism": types.Int64Type,
+	}
+	machineSetMachineClassAttrTypes = map[string]attr.Type{
+		"name":            types.StringType,
+		"allocation_type": types.StringType,
+		"size":            types.Int64Type,
+	}
+	machineSetBootstrapSpecAttrTypes = map[string]attr.Type{
+		"cluster_uuid": types.StringType,
+		"snapshot":     types.StringType,
+	}
+)
+
 // machineSetResourceModel maps the omni_machine_set resource schema.
+//
+// The nested objects are types.Object rather than pointers to their models: a configuration can set
+// a whole object from a value Terraform does not know yet, such as a variable during validation, and
+// a pointer has no way to hold an unknown value. They are decoded with nested once known.
 type machineSetResourceModel struct {
-	UpdateStrategy  *machineSetStrategyModel      `tfsdk:"update_strategy"`
-	DeleteStrategy  *machineSetStrategyModel      `tfsdk:"delete_strategy"`
-	UpgradeStrategy *machineSetStrategyModel      `tfsdk:"upgrade_strategy"`
-	MachineClass    *machineSetMachineClassModel  `tfsdk:"machine_class"`
-	BootstrapSpec   *machineSetBootstrapSpecModel `tfsdk:"bootstrap_spec"`
-	ID              types.String                  `tfsdk:"id"`
-	Name            types.String                  `tfsdk:"name"`
-	Cluster         types.String                  `tfsdk:"cluster"`
-	Role            types.String                  `tfsdk:"role"`
+	UpdateStrategy  types.Object `tfsdk:"update_strategy"`
+	DeleteStrategy  types.Object `tfsdk:"delete_strategy"`
+	UpgradeStrategy types.Object `tfsdk:"upgrade_strategy"`
+	MachineClass    types.Object `tfsdk:"machine_class"`
+	BootstrapSpec   types.Object `tfsdk:"bootstrap_spec"`
+	ID              types.String `tfsdk:"id"`
+	Name            types.String `tfsdk:"name"`
+	Cluster         types.String `tfsdk:"cluster"`
+	Role            types.String `tfsdk:"role"`
+}
+
+// machineSetNestedModels holds the decoded nested objects of a machineSetResourceModel; nil stands
+// for an object that is null or not yet known.
+type machineSetNestedModels struct {
+	UpdateStrategy  *machineSetStrategyModel
+	DeleteStrategy  *machineSetStrategyModel
+	UpgradeStrategy *machineSetStrategyModel
+	MachineClass    *machineSetMachineClassModel
+	BootstrapSpec   *machineSetBootstrapSpecModel
+}
+
+// nested decodes the nested objects of the model.
+func (m machineSetResourceModel) nested(ctx context.Context, diags *diag.Diagnostics) machineSetNestedModels {
+	return machineSetNestedModels{
+		UpdateStrategy:  objectAs[machineSetStrategyModel](ctx, m.UpdateStrategy, diags),
+		DeleteStrategy:  objectAs[machineSetStrategyModel](ctx, m.DeleteStrategy, diags),
+		UpgradeStrategy: objectAs[machineSetStrategyModel](ctx, m.UpgradeStrategy, diags),
+		MachineClass:    objectAs[machineSetMachineClassModel](ctx, m.MachineClass, diags),
+		BootstrapSpec:   objectAs[machineSetBootstrapSpecModel](ctx, m.BootstrapSpec, diags),
+	}
 }
 
 // machineSetResource implements the omni_machine_set resource.
@@ -223,9 +268,15 @@ func (r *machineSetResource) ValidateConfig(ctx context.Context, req frameworkre
 		return
 	}
 
+	nested := config.nested(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	// machine_class.size is required for Static allocation (the default). Without this guard a null
-	// size is silently sent to Omni as 0, allocating zero machines.
-	if mc := config.MachineClass; mc != nil {
+	// size is silently sent to Omni as 0, allocating zero machines. An object or allocation type that
+	// is not known yet is checked again once it is.
+	if mc := nested.MachineClass; mc != nil && !mc.AllocationType.IsUnknown() {
 		allocationType := mc.AllocationType.ValueString()
 		if (allocationType == "" || allocationType == machineSetAllocationStatic) && mc.Size.IsNull() {
 			resp.Diagnostics.AddAttributeError(
@@ -250,7 +301,7 @@ func (r *machineSetResource) ValidateConfig(ctx context.Context, req frameworkre
 			)
 		}
 	case machineSetRoleWorker:
-		if config.BootstrapSpec != nil {
+		if !config.BootstrapSpec.IsNull() && !config.BootstrapSpec.IsUnknown() {
 			resp.Diagnostics.AddAttributeError(
 				path.Root("bootstrap_spec"),
 				"Invalid Attribute Configuration",
@@ -265,8 +316,8 @@ func (r *machineSetResource) Configure(_ context.Context, req frameworkresource.
 	r.data = providerDataFromResource(req.ProviderData, &resp.Diagnostics)
 }
 
-// applyMachineSetModel populates a MachineSet resource from the model.
-func (r *machineSetResource) applyMachineSetModel(plan machineSetResourceModel, machineSet *omni.MachineSet) error {
+// applyMachineSetModel populates a MachineSet resource from the model and its decoded nested objects.
+func (r *machineSetResource) applyMachineSetModel(plan machineSetResourceModel, nested machineSetNestedModels, machineSet *omni.MachineSet) error {
 	value := machineSet.TypedSpec().Value
 
 	// Update strategy defaults to Rolling when not specified, matching Omni's behavior.
@@ -279,42 +330,48 @@ func (r *machineSetResource) applyMachineSetModel(plan machineSetResourceModel, 
 	value.UpgradeStrategy = specs.MachineSetSpec_Unset
 	value.UpgradeStrategyConfig = nil
 
-	if plan.UpdateStrategy != nil {
-		value.UpdateStrategy, value.UpdateStrategyConfig = strategyToSpec(plan.UpdateStrategy)
+	if nested.UpdateStrategy != nil {
+		value.UpdateStrategy, value.UpdateStrategyConfig = strategyToSpec(nested.UpdateStrategy)
 	}
 
-	if plan.DeleteStrategy != nil {
-		value.DeleteStrategy, value.DeleteStrategyConfig = strategyToSpec(plan.DeleteStrategy)
+	if nested.DeleteStrategy != nil {
+		value.DeleteStrategy, value.DeleteStrategyConfig = strategyToSpec(nested.DeleteStrategy)
 	}
 
-	if plan.UpgradeStrategy != nil {
-		value.UpgradeStrategy, value.UpgradeStrategyConfig = strategyToSpec(plan.UpgradeStrategy)
+	if nested.UpgradeStrategy != nil {
+		value.UpgradeStrategy, value.UpgradeStrategyConfig = strategyToSpec(nested.UpgradeStrategy)
 	}
 
 	value.MachineAllocation = nil
 
-	if plan.MachineClass != nil {
+	if mc := nested.MachineClass; mc != nil {
 		// An unset attribute is not in the value map, which yields 0: Static, the documented default.
 		allocationType := specs.MachineSetSpec_MachineAllocation_Type(
-			specs.MachineSetSpec_MachineAllocation_Type_value[plan.MachineClass.AllocationType.ValueString()],
+			specs.MachineSetSpec_MachineAllocation_Type_value[mc.AllocationType.ValueString()],
 		)
 
+		// ValidateConfig skips this check while machine_class or allocation_type is unknown, and
+		// Terraform does not validate again at apply time: check it here, on the resolved values.
+		if allocationType == specs.MachineSetSpec_MachineAllocation_Static && mc.Size.IsNull() {
+			return fmt.Errorf("machine_class.size is required when allocation_type is %q", machineSetAllocationStatic)
+		}
+
 		value.MachineAllocation = &specs.MachineSetSpec_MachineAllocation{
-			Name:           plan.MachineClass.Name.ValueString(),
-			MachineCount:   uint32(plan.MachineClass.Size.ValueInt64()),
+			Name:           mc.Name.ValueString(),
+			MachineCount:   uint32(mc.Size.ValueInt64()),
 			AllocationType: allocationType,
 		}
 	}
 
 	value.BootstrapSpec = nil
-	if plan.BootstrapSpec != nil {
+	if bootstrap := nested.BootstrapSpec; bootstrap != nil {
 		if plan.Role.ValueString() != machineSetRoleControlPlane {
 			return fmt.Errorf("bootstrap_spec is only valid for a control plane machine set")
 		}
 
 		value.BootstrapSpec = &specs.MachineSetSpec_BootstrapSpec{
-			ClusterUuid: plan.BootstrapSpec.ClusterUUID.ValueString(),
-			Snapshot:    plan.BootstrapSpec.Snapshot.ValueString(),
+			ClusterUuid: bootstrap.ClusterUUID.ValueString(),
+			Snapshot:    bootstrap.Snapshot.ValueString(),
 		}
 	}
 
@@ -343,10 +400,15 @@ func (r *machineSetResource) Create(ctx context.Context, req frameworkresource.C
 		return
 	}
 
+	nested := plan.nested(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	machineSet := omni.NewMachineSet(machineSetID(plan))
 	setMachineSetLabels(machineSet, plan.Cluster.ValueString(), plan.Role.ValueString())
 
-	if err := r.applyMachineSetModel(plan, machineSet); err != nil {
+	if err := r.applyMachineSetModel(plan, nested, machineSet); err != nil {
 		errToDiag(&resp.Diagnostics, "Invalid Omni machine set", err)
 
 		return
@@ -358,7 +420,11 @@ func (r *machineSetResource) Create(ctx context.Context, req frameworkresource.C
 		return
 	}
 
-	r.machineSetToModel(machineSet, &plan)
+	r.machineSetToModel(ctx, machineSet, &plan, &resp.Diagnostics)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -418,7 +484,11 @@ func (r *machineSetResource) Read(ctx context.Context, req frameworkresource.Rea
 		return
 	}
 
-	r.machineSetToModel(machineSet, &state)
+	r.machineSetToModel(ctx, machineSet, &state, &resp.Diagnostics)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -433,11 +503,16 @@ func (r *machineSetResource) Update(ctx context.Context, req frameworkresource.U
 		return
 	}
 
+	nested := plan.nested(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	machineSet, err := safe.StateUpdateWithConflicts(ctx, r.data.state, omni.NewMachineSet(plan.ID.ValueString()).Metadata(),
 		func(machineSet *omni.MachineSet) error {
 			setMachineSetLabels(machineSet, plan.Cluster.ValueString(), plan.Role.ValueString())
 
-			return r.applyMachineSetModel(plan, machineSet)
+			return r.applyMachineSetModel(plan, nested, machineSet)
 		})
 	if err != nil {
 		errToDiag(&resp.Diagnostics, "Failed to update Omni machine set", err)
@@ -445,7 +520,11 @@ func (r *machineSetResource) Update(ctx context.Context, req frameworkresource.U
 		return
 	}
 
-	r.machineSetToModel(machineSet, &plan)
+	r.machineSetToModel(ctx, machineSet, &plan, &resp.Diagnostics)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -480,8 +559,13 @@ func (r *machineSetResource) ImportState(ctx context.Context, req frameworkresou
 }
 
 // machineSetToModel populates the model from a MachineSet resource read from Omni.
-func (r *machineSetResource) machineSetToModel(machineSet *omni.MachineSet, model *machineSetResourceModel) {
+func (r *machineSetResource) machineSetToModel(ctx context.Context, machineSet *omni.MachineSet, model *machineSetResourceModel, diags *diag.Diagnostics) {
 	value := machineSet.TypedSpec().Value
+
+	existing := model.nested(ctx, diags)
+	if diags.HasError() {
+		return
+	}
 
 	model.ID = types.StringValue(machineSet.Metadata().ID())
 
@@ -497,37 +581,44 @@ func (r *machineSetResource) machineSetToModel(machineSet *omni.MachineSet, mode
 		model.Role = types.StringValue(machineSetRoleWorker)
 	}
 
-	model.UpdateStrategy = strategyFromSpec(value.GetUpdateStrategy(), value.GetUpdateStrategyConfig(), model.UpdateStrategy)
-	model.DeleteStrategy = strategyFromSpec(value.GetDeleteStrategy(), value.GetDeleteStrategyConfig(), model.DeleteStrategy)
-	model.UpgradeStrategy = strategyFromSpec(value.GetUpgradeStrategy(), value.GetUpgradeStrategyConfig(), model.UpgradeStrategy)
+	model.UpdateStrategy = objectFrom(ctx, machineSetStrategyAttrTypes,
+		strategyFromSpec(value.GetUpdateStrategy(), value.GetUpdateStrategyConfig(), existing.UpdateStrategy), diags)
+	model.DeleteStrategy = objectFrom(ctx, machineSetStrategyAttrTypes,
+		strategyFromSpec(value.GetDeleteStrategy(), value.GetDeleteStrategyConfig(), existing.DeleteStrategy), diags)
+	model.UpgradeStrategy = objectFrom(ctx, machineSetStrategyAttrTypes,
+		strategyFromSpec(value.GetUpgradeStrategy(), value.GetUpgradeStrategyConfig(), existing.UpgradeStrategy), diags)
+
+	var machineClass *machineSetMachineClassModel
 
 	if allocation := value.GetMachineAllocation(); allocation != nil {
 		allocationType := enumName(specs.MachineSetSpec_MachineAllocation_Type_name, int32(allocation.GetAllocationType()))
 
 		size := types.Int64Null()
-		if model.MachineClass != nil && !model.MachineClass.Size.IsNull() {
+		if existing.MachineClass != nil && !existing.MachineClass.Size.IsNull() {
 			size = types.Int64Value(int64(allocation.GetMachineCount()))
 		} else if allocation.GetMachineCount() > 0 {
 			size = types.Int64Value(int64(allocation.GetMachineCount()))
 		}
 
-		model.MachineClass = &machineSetMachineClassModel{
+		machineClass = &machineSetMachineClassModel{
 			Name:           types.StringValue(allocation.GetName()),
 			Size:           size,
 			AllocationType: types.StringValue(allocationType),
 		}
-	} else {
-		model.MachineClass = nil
 	}
 
+	model.MachineClass = objectFrom(ctx, machineSetMachineClassAttrTypes, machineClass, diags)
+
+	var bootstrapSpec *machineSetBootstrapSpecModel
+
 	if bootstrap := value.GetBootstrapSpec(); bootstrap != nil {
-		model.BootstrapSpec = &machineSetBootstrapSpecModel{
+		bootstrapSpec = &machineSetBootstrapSpecModel{
 			ClusterUUID: types.StringValue(bootstrap.GetClusterUuid()),
 			Snapshot:    types.StringValue(bootstrap.GetSnapshot()),
 		}
-	} else {
-		model.BootstrapSpec = nil
 	}
+
+	model.BootstrapSpec = objectFrom(ctx, machineSetBootstrapSpecAttrTypes, bootstrapSpec, diags)
 }
 
 // strategyToSpec converts a strategy model into its enum + config representation.
