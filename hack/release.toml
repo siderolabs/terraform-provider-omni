@@ -5,41 +5,19 @@ project_name = "Omni Terraform Provider"
 github_repo = "siderolabs/terraform-provider-omni"
 ignore_deps = ["google.golang.org/grpc"]
 
-pre_release = true
-previous = "v0.1.0-alpha.3"
+previous = "v0.1.0"
 
-[notes.etcd-backup-s3-config]
-title = "etcd Backup S3 Configuration"
+[notes.cluster-lock]
+title = "Cluster Locking"
 description = """\
-The new `omni_etcd_backup_s3_config` resource manages the instance-wide S3 target for etcd backups, complementing the per-cluster `backup_interval` on `omni_cluster`.
+The new optional `locked` attribute of `omni_cluster` locks the cluster, so that Omni holds back config updates, upgrades and downgrades on its machines.
+The cluster can be locked or unlocked together with a spec change in a single apply.
+Config patch and manifest changes are still accepted on a locked cluster and are applied after the unlock.
 """
 
-[notes.installation-media-presets]
-title = "Installation Media Presets"
+[notes.talos-config-contract]
+title = "Talos Config Contract"
 description = """\
-The new `omni_installation_media_preset` resource manages installation media presets from Terraform.
-"""
-
-[notes.machine-class]
-title = "Machine Classes"
-description = """\
-The new `omni_machine_class` resource manages machine classes that either match existing machines by labels or auto-provision them through an infrastructure provider.
-"""
-
-[notes.service-accounts]
-title = "Service Accounts"
-description = """\
-The new `omni_service_account` resource and data source manage Omni service accounts from Terraform.
-"""
-
-[notes.infra-provider]
-title = "Infrastructure Providers"
-description = """\
-The new `omni_infra_provider` resource registers an infrastructure provider in Omni together with its service account and exposes the generated key for the provider to authenticate with.
-"""
-
-[notes.machine-install-disk]
-title = "Machine Install Disk"
-description = """\
-The new `omni_machine_install_disk` resource sets a machine's Talos install disk, either by device path or by a CEL disk selector expression.
+The new optional `talos_config_contract` attribute of `omni_cluster` sets the Talos config contract the machine configs are generated with, as a Talos minor (e.g. `v1.14`).
+Removing the attribute sets the cluster back to its initial contract. Requires Omni 1.15+.
 """
