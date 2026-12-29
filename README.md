@@ -24,6 +24,7 @@ Early, but no longer a skeleton. Supported resources:
 | `omni_kubernetes_manifest` | Kubernetes manifests applied to a cluster |
 | `omni_kubernetes_healthcheck` | Kubernetes health check configuration |
 | `omni_etcd_backup_s3_config` | Instance-wide S3 storage for etcd backups |
+| `omni_access_policy` | Instance-wide access policy (ACLs) |
 | `omni_installation_media_preset` | Saved installation media presets (`omnictl media preset`) |
 | `omni_service_account` | Service accounts and their keys (`omnictl serviceaccount`) |
 | `omni_join_token` | Join tokens machines present to register (`omnictl jointoken`) |
@@ -37,7 +38,7 @@ Early, but no longer a skeleton. Supported resources:
 Proxmox VMs boot a stock Talos ISO with the join config as cloud-init user data, are waited for and
 placed in a cluster, and the apply finishes once the cluster is ready.
 
-Plus the `omni_user`, `omni_service_account`, `omni_installation_media` and
+Plus the `omni_user`, `omni_service_account`, `omni_access_policy`, `omni_installation_media` and
 `omni_machine_join_config` data sources (`omni_installation_media` resolves a preset into a
 downloadable URL). See [`docs/`](docs/) for the generated reference.
 
