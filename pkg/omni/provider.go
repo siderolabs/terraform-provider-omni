@@ -149,6 +149,7 @@ func (p *OmniProvider) Resources(_ context.Context) []func() resource.Resource {
 		NewKubernetesManifestResource,
 		NewKubernetesHealthCheckResource,
 		NewEtcdBackupS3ConfigResource,
+		NewAccessPolicyResource,
 		NewInstallationMediaPresetResource,
 		NewServiceAccountResource,
 		NewJoinTokenResource,
@@ -164,6 +165,7 @@ func (p *OmniProvider) Resources(_ context.Context) []func() resource.Resource {
 func (p *OmniProvider) DataSources(_ context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
 		NewUserDataSource,
+		NewAccessPolicyDataSource,
 		NewServiceAccountDataSource,
 		NewInstallationMediaDataSource,
 		NewMachineJoinConfigDataSource,
